@@ -1,0 +1,35 @@
+# Gradle
+.gradle/
+build/
+**/build/
+local.properties
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+.DS_Store
+captures/
+.navigation/
+.cxx/
+*.hprof
+
+# Keystores & Secrets — NEVER commit
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+secrets.properties
+.env
+.env.*
+!.env.example
+
+# Generated APKs / Bundles / Large AI Model Binaries
+*.apk
+*.aab
+*.gguf
+*.bin
+*.onnx
+*.tflite
+*.safetensors
+models/
