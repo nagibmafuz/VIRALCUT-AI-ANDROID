@@ -51,6 +51,7 @@ import com.viralcut.ai.core.common.model.LayoutPreset
 import com.viralcut.ai.core.common.model.ProcessingEligibility
 import com.viralcut.ai.core.common.util.TimeAndFormatters
 import com.viralcut.ai.core.designsystem.component.StatusBadge
+import com.viralcut.ai.core.designsystem.component.VideoPreviewPlayer
 import com.viralcut.ai.core.designsystem.component.ViralCutCard
 import com.viralcut.ai.core.designsystem.theme.ViralCutColors
 
@@ -152,16 +153,31 @@ fun ProjectWorkspaceRoute(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    if (project.thumbnailUri != null) {
+                    if (state.isSourceAccessible &&
+                        project.eligibility == ProcessingEligibility.ELIGIBLE &&
+                        !project.sourceUri.isNullOrBlank()
+                    ) {
+                        VideoPreviewPlayer(
+                            videoUri = project.sourceUri,
+                            fallbackDurationMs = project.durationMs
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                    } else if (project.thumbnailUri != null) {
                         AsyncImage(
                             model = project.thumbnailUri,
-                            contentDescription = "Project thumbnail",
+                            contentDescription = "Project reference thumbnail (media file not linked)",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(16f / 9f)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(ViralCutColors.ElevatedSurface)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Reference thumbnail only — link an authorized local video to preview playback.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ViralCutColors.WarningAmber
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                     }

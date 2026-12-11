@@ -24,15 +24,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Error
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,8 +66,10 @@ import com.viralcut.ai.core.common.util.TimeAndFormatters
 import com.viralcut.ai.core.common.util.YouTubeValidationResult
 import com.viralcut.ai.core.designsystem.component.SectionHeader
 import com.viralcut.ai.core.designsystem.component.StatusBadge
+import com.viralcut.ai.core.designsystem.component.VideoPreviewPlayer
 import com.viralcut.ai.core.designsystem.component.ViralCutCard
 import com.viralcut.ai.core.designsystem.theme.ViralCutColors
+import com.viralcut.ai.core.network.YouTubeErrorKind
 
 @Composable
 fun CreateClipsRoute(
@@ -189,7 +194,7 @@ fun CreateClipsRoute(
                             color = ViralCutColors.TextPrimary
                         )
                         Text(
-                            text = "Validate URL, extract Video ID, inspect official metadata & eligibility",
+                            text = "Validate URL, extract Video ID, inspect official metadata & link media",
                             style = MaterialTheme.typography.bodyMedium,
                             color = ViralCutColors.TextSecondary
                         )
@@ -272,7 +277,13 @@ fun CreateClipsRoute(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    if (meta.thumbnailUri != null) {
+                    if (meta.eligibility == ProcessingEligibility.ELIGIBLE && !meta.sourceUri.isNullOrBlank()) {
+                        VideoPreviewPlayer(
+                            videoUri = meta.sourceUri,
+                            fallbackDurationMs = meta.durationMs
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                    } else if (meta.thumbnailUri != null) {
                         AsyncImage(
                             model = meta.thumbnailUri,
                             contentDescription = "Video thumbnail",
@@ -322,7 +333,36 @@ fun CreateClipsRoute(
                         } else {
                             Icon(Icons.Rounded.Movie, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Save Project & Open Workspace")
+                            Text("Continue to Editor")
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                openDocumentLauncher.launch(
+                                    arrayOf(
+                                        "video/mp4",
+                                        "video/quicktime",
+                                        "video/x-matroska",
+                                        "video/*"
+                                    )
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Select Another Video")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.clearLocalSelection() },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Cancel")
                         }
                     }
                 }
@@ -351,7 +391,7 @@ fun YouTubeInputRoute(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            viewModel.attachLocalVideoToYouTubeProject(uri.toString(), onProjectSaved)
+            viewModel.attachLocalVideoToYouTubeProject(uri.toString())
         }
     }
 
@@ -359,7 +399,7 @@ fun YouTubeInputRoute(
         containerColor = ViralCutColors.DeepNavy,
         topBar = {
             TopAppBar(
-                title = { Text("YouTube URL Input") },
+                title = { Text("YouTube URL Import") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
@@ -389,7 +429,7 @@ fun YouTubeInputRoute(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Supports youtube.com/watch, youtu.be, youtube.com/live, and youtube.com/shorts links.",
+                        text = "Supports youtube.com/watch, youtu.be, youtube.com/shorts, and youtube.com/live links.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ViralCutColors.TextSecondary
                     )
@@ -454,8 +494,10 @@ fun YouTubeInputRoute(
                                     modifier = Modifier.size(16.dp),
                                     color = MaterialTheme.colorScheme.onPrimary
                                 )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Loading...")
                             } else {
-                                Text("Validate & Fetch")
+                                Text("Validate")
                             }
                         }
                     }
@@ -500,14 +542,68 @@ fun YouTubeInputRoute(
                 }
             }
 
+            if (state.isFetchingYouTube) {
+                item {
+                    ViralCutCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = "Fetching official YouTube oEmbed metadata...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ViralCutColors.TextPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
             state.youtubeError?.let { error ->
                 item {
+                    val errorTitle = when (state.youtubeErrorKind) {
+                        YouTubeErrorKind.INVALID_URL -> "Invalid YouTube URL"
+                        YouTubeErrorKind.UNAVAILABLE_OR_PRIVATE -> "Private or Unavailable Video"
+                        YouTubeErrorKind.NETWORK_ERROR -> "Network Connection Error"
+                        YouTubeErrorKind.SERVER_OR_PARSE_ERROR, null -> "Metadata Lookup Failed"
+                    }
+                    val errorIcon = when (state.youtubeErrorKind) {
+                        YouTubeErrorKind.UNAVAILABLE_OR_PRIVATE -> Icons.Rounded.Lock
+                        YouTubeErrorKind.NETWORK_ERROR -> Icons.Rounded.WifiOff
+                        else -> Icons.Rounded.Error
+                    }
                     ViralCutCard(borderColor = ViralCutColors.ErrorRed) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = errorIcon,
+                                contentDescription = null,
+                                tint = ViralCutColors.ErrorRed
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = errorTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = ViralCutColors.ErrorRed
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = error,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = ViralCutColors.ErrorRed
+                            color = ViralCutColors.TextPrimary
                         )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { viewModel.fetchYouTubeMetadata() },
+                            enabled = !state.isFetchingYouTube && state.youtubeInput.isNotBlank()
+                        ) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Retry")
+                        }
                     }
                 }
             }
@@ -515,20 +611,34 @@ fun YouTubeInputRoute(
             state.youtubeLookupResult?.let { result ->
                 item {
                     val meta = result.metadata
-                    ViralCutCard(borderColor = ViralCutColors.WarningAmber.copy(alpha = 0.7f)) {
+                    val project = state.persistedYouTubeProject
+                    val hasLinkedMedia = project?.eligibility == ProcessingEligibility.ELIGIBLE &&
+                        !project.sourceUri.isNullOrBlank()
+
+                    ViralCutCard(
+                        borderColor = if (hasLinkedMedia) {
+                            ViralCutColors.SuccessGreen.copy(alpha = 0.7f)
+                        } else {
+                            ViralCutColors.WarningAmber.copy(alpha = 0.7f)
+                        }
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Official Metadata",
+                                text = "Video Information",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = ViralCutColors.TextPrimary
                             )
                             StatusBadge(
-                                label = "Metadata Only",
-                                accentColor = ViralCutColors.WarningAmber
+                                label = if (hasLinkedMedia) "Media Linked" else "Media Required",
+                                accentColor = if (hasLinkedMedia) {
+                                    ViralCutColors.SuccessGreen
+                                } else {
+                                    ViralCutColors.WarningAmber
+                                }
                             )
                         }
 
@@ -549,12 +659,15 @@ fun YouTubeInputRoute(
                         }
 
                         MetadataLine("Title", meta.title)
-                        MetadataLine("Channel", meta.authorName ?: "Unknown")
+                        MetadataLine("Creator", meta.authorName ?: "Unknown")
                         MetadataLine("Video ID", result.videoId)
                         MetadataLine(
-                            "Duration",
-                            meta.durationMs?.let { TimeAndFormatters.formatDurationMs(it) }
-                                ?: "Not exposed by oEmbed (requires optional API key)"
+                            "Source Status",
+                            if (hasLinkedMedia) {
+                                "Authorized local video linked — ready for editing"
+                            } else {
+                                "Video information loaded — media file required"
+                            }
                         )
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -563,19 +676,30 @@ fun YouTubeInputRoute(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(ViralCutColors.WarningAmber.copy(alpha = 0.12f))
+                                .background(
+                                    (if (hasLinkedMedia) ViralCutColors.SuccessGreen else ViralCutColors.WarningAmber)
+                                        .copy(alpha = 0.12f)
+                                )
                                 .padding(12.dp)
                         ) {
                             Row(verticalAlignment = Alignment.Top) {
                                 Icon(
-                                    Icons.Rounded.Warning,
+                                    imageVector = if (hasLinkedMedia) {
+                                        Icons.Rounded.CheckCircle
+                                    } else {
+                                        Icons.Rounded.Warning
+                                    },
                                     contentDescription = null,
-                                    tint = ViralCutColors.WarningAmber,
+                                    tint = if (hasLinkedMedia) {
+                                        ViralCutColors.SuccessGreen
+                                    } else {
+                                        ViralCutColors.WarningAmber
+                                    },
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = meta.eligibilityReason,
+                                    text = state.statusBanner ?: meta.eligibilityReason,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = ViralCutColors.TextPrimary
                                 )
@@ -595,6 +719,7 @@ fun YouTubeInputRoute(
                                     )
                                 )
                             },
+                            enabled = !state.isInspectingLocal,
                             modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = ViralCutColors.ElectricViolet
@@ -602,19 +727,25 @@ fun YouTubeInputRoute(
                         ) {
                             Icon(Icons.Rounded.UploadFile, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Import Local Video for This Project")
+                            Text(
+                                if (hasLinkedMedia) {
+                                    "Replace Linked Authorized Video"
+                                } else {
+                                    "Import Video"
+                                }
+                            )
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        OutlinedButton(
-                            onClick = { viewModel.saveYouTubeMetadataProject(onProjectSaved) },
-                            enabled = !state.isSavingProject,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Rounded.Info, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Save Metadata Project Only")
+                        if (project != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { onProjectSaved(project.id) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Continue to Project")
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null)
+                            }
                         }
                     }
                 }

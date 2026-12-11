@@ -1,10 +1,13 @@
 package com.viralcut.ai.core.common.util
 
 import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 
 sealed class YouTubeValidationResult {
     data class Valid(
         val videoId: String,
+        val originalUrl: String,
         val canonicalUrl: String,
         val urlKind: YouTubeUrlKind,
         val startOffsetSeconds: Long?
@@ -33,9 +36,12 @@ object YouTubeUrlValidator {
     )
 
     fun validate(rawInput: String): YouTubeValidationResult {
-        val trimmed = rawInput.trim()
+        val trimmed = rawInput.trim().trim('<', '>')
         if (trimmed.isEmpty()) {
             return YouTubeValidationResult.Invalid("Paste a YouTube video URL to validate.")
+        }
+        if (trimmed.any { it.isWhitespace() }) {
+            return YouTubeValidationResult.Invalid("URL cannot contain whitespace characters.")
         }
 
         val normalized = if (!trimmed.startsWith("http://", ignoreCase = true) &&
@@ -63,15 +69,15 @@ object YouTubeUrlValidator {
             return YouTubeValidationResult.Invalid("Host '$host' is not a recognized YouTube domain.")
         }
 
-        val pathSegments = (uri.path ?: "")
+        val pathSegments = (uri.rawPath ?: "")
             .split('/')
             .filter { it.isNotBlank() }
+            .map { decodeUrlComponent(it) }
         val queryParams = parseQuery(uri.rawQuery)
 
-        val (videoId, kind) = when {
+        val (rawVideoId, kind) = when {
             host == "youtu.be" || host == "www.youtu.be" -> {
-                val id = pathSegments.firstOrNull()
-                id to YouTubeUrlKind.SHORT_LINK
+                pathSegments.firstOrNull() to YouTubeUrlKind.SHORT_LINK
             }
             pathSegments.firstOrNull() == "watch" -> {
                 queryParams["v"] to YouTubeUrlKind.WATCH
@@ -88,6 +94,7 @@ object YouTubeUrlValidator {
             else -> null to YouTubeUrlKind.WATCH
         }
 
+        val videoId = rawVideoId?.trim()
         if (videoId == null || !VIDEO_ID_REGEX.matches(videoId)) {
             return YouTubeValidationResult.Invalid(
                 "Could not extract a valid 11-character YouTube video ID."
@@ -98,6 +105,7 @@ object YouTubeUrlValidator {
         val canonical = "https://www.youtube.com/watch?v=$videoId"
         return YouTubeValidationResult.Valid(
             videoId = videoId,
+            originalUrl = normalized,
             canonicalUrl = canonical,
             urlKind = kind,
             startOffsetSeconds = startSeconds
@@ -109,10 +117,21 @@ object YouTubeUrlValidator {
         return rawQuery.split('&')
             .mapNotNull { part ->
                 val idx = part.indexOf('=')
-                if (idx <= 0) null
-                else part.substring(0, idx) to part.substring(idx + 1)
+                if (idx <= 0) {
+                    null
+                } else {
+                    val key = decodeUrlComponent(part.substring(0, idx))
+                    val value = decodeUrlComponent(part.substring(idx + 1))
+                    key to value
+                }
             }
             .toMap()
+    }
+
+    private fun decodeUrlComponent(value: String): String {
+        return runCatching {
+            URLDecoder.decode(value, StandardCharsets.UTF_8.name())
+        }.getOrDefault(value)
     }
 
     private fun parseTimestampParam(raw: String?): Long? {

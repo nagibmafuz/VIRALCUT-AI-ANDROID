@@ -122,10 +122,14 @@ data class AiModelEntity(
     val languageSupport: String,
     val license: String,
     val officialRepoUrl: String,
+    val downloadUrl: String?,
+    val modelFormat: String,
+    val downloadedBytes: Long,
     val localFilePath: String?,
     val checksumSha256: String?,
     val status: String,
-    val progressPercent: Int
+    val progressPercent: Int,
+    val errorMessage: String?
 )
 
 fun ProjectEntity.toDomain(): VideoProject = VideoProject(

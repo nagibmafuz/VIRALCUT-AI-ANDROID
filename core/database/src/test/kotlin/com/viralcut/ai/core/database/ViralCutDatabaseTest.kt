@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.viralcut.ai.core.common.model.MediaSourceType
 import com.viralcut.ai.core.common.model.ProcessingEligibility
+import com.viralcut.ai.core.common.model.ProjectStatus
 import com.viralcut.ai.core.common.model.VideoMetadata
 import com.viralcut.ai.core.database.repository.ProjectRepository
 import kotlinx.coroutines.Dispatchers
@@ -79,5 +80,59 @@ class ViralCutDatabaseTest {
         repository.deleteProject(created.id)
         assertNull(repository.observeProject(created.id).first())
         assertEquals(1, repository.observeAllProjects().first().size)
+    }
+
+    @Test
+    fun `persists youtube project and links imported local video to it`() = runTest {
+        val ytProject = repository.createProjectFromMetadata(
+            metadata = VideoMetadata(
+                title = "Creator Podcast Episode 12",
+                sourceUri = null,
+                sourceType = MediaSourceType.YOUTUBE_URL,
+                durationMs = null,
+                width = null,
+                height = null,
+                frameRate = null,
+                fileSizeBytes = null,
+                mimeType = null,
+                thumbnailUri = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+                authorName = "CreatorChannel",
+                eligibility = ProcessingEligibility.METADATA_ONLY_NO_DIRECT_MEDIA,
+                eligibilityReason = "Video information loaded — media file required"
+            ),
+            youtubeUrl = "https://youtu.be/dQw4w9WgXcQ?si=share",
+            youtubeVideoId = "dQw4w9WgXcQ"
+        )
+
+        assertEquals(ProjectStatus.DRAFT, ytProject.status)
+        assertEquals("dQw4w9WgXcQ", ytProject.youtubeVideoId)
+        assertEquals("https://youtu.be/dQw4w9WgXcQ?si=share", ytProject.youtubeUrl)
+        assertNull(ytProject.sourceUri)
+
+        val linked = repository.attachLocalMediaToProject(
+            projectId = ytProject.id,
+            metadata = VideoMetadata(
+                title = "episode_12_master.mp4",
+                sourceUri = "content://media/external/video/media/99",
+                sourceType = MediaSourceType.LOCAL_FILE,
+                durationMs = 180_000L,
+                width = 1920,
+                height = 1080,
+                frameRate = 60f,
+                fileSizeBytes = 250_000_000L,
+                mimeType = "video/mp4",
+                thumbnailUri = "file:///cache/thumb.jpg",
+                eligibility = ProcessingEligibility.ELIGIBLE,
+                eligibilityReason = "Local video verified via direct URI access."
+            )
+        )
+
+        assertNotNull(linked)
+        assertEquals(ytProject.id, linked!!.id)
+        assertEquals("dQw4w9WgXcQ", linked.youtubeVideoId)
+        assertEquals("https://youtu.be/dQw4w9WgXcQ?si=share", linked.youtubeUrl)
+        assertEquals("content://media/external/video/media/99", linked.sourceUri)
+        assertEquals(ProjectStatus.READY_FOR_EDIT, linked.status)
+        assertEquals(ProcessingEligibility.ELIGIBLE, linked.eligibility)
     }
 }

@@ -16,6 +16,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -33,17 +34,28 @@ object NetworkModule {
         .build()
 }
 
+enum class YouTubeErrorKind {
+    INVALID_URL,
+    UNAVAILABLE_OR_PRIVATE,
+    NETWORK_ERROR,
+    SERVER_OR_PARSE_ERROR
+}
+
 sealed class YouTubeLookupResult {
     data class Success(
         val videoId: String,
+        val originalUrl: String,
         val canonicalUrl: String,
         val metadata: VideoMetadata
     ) : YouTubeLookupResult()
 
     data class Failure(
         val message: String,
-        val isNetworkError: Boolean = false
-    ) : YouTubeLookupResult()
+        val errorKind: YouTubeErrorKind,
+        val httpCode: Int? = null
+    ) : YouTubeLookupResult() {
+        val isNetworkError: Boolean get() = errorKind == YouTubeErrorKind.NETWORK_ERROR
+    }
 }
 
 @Singleton
@@ -58,7 +70,10 @@ class YouTubeMetadataClient @Inject constructor(
     ): YouTubeLookupResult = withContext(ioDispatcher) {
         val validation = YouTubeUrlValidator.validate(rawUrl)
         if (validation is YouTubeValidationResult.Invalid) {
-            return@withContext YouTubeLookupResult.Failure(validation.reason)
+            return@withContext YouTubeLookupResult.Failure(
+                message = validation.reason,
+                errorKind = YouTubeErrorKind.INVALID_URL
+            )
         }
         val valid = validation as YouTubeValidationResult.Valid
 
@@ -74,21 +89,47 @@ class YouTubeMetadataClient @Inject constructor(
 
         val oEmbedJson = try {
             okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@withContext YouTubeLookupResult.Failure(
-                        "YouTube metadata lookup failed (HTTP ${response.code}). Check the video URL or visibility."
-                    )
+                when {
+                    response.code == 401 || response.code == 403 || response.code == 404 -> {
+                        return@withContext YouTubeLookupResult.Failure(
+                            message = "This video is private, restricted, or unavailable (HTTP ${response.code}).",
+                            errorKind = YouTubeErrorKind.UNAVAILABLE_OR_PRIVATE,
+                            httpCode = response.code
+                        )
+                    }
+                    !response.isSuccessful -> {
+                        return@withContext YouTubeLookupResult.Failure(
+                            message = "YouTube metadata lookup failed (HTTP ${response.code}).",
+                            errorKind = YouTubeErrorKind.SERVER_OR_PARSE_ERROR,
+                            httpCode = response.code
+                        )
+                    }
+                    else -> {
+                        val body = response.body?.string().orEmpty()
+                        if (body.isBlank()) {
+                            return@withContext YouTubeLookupResult.Failure(
+                                message = "Received an empty metadata response from YouTube oEmbed.",
+                                errorKind = YouTubeErrorKind.SERVER_OR_PARSE_ERROR
+                            )
+                        }
+                        runCatching { JSONObject(body) }.getOrElse {
+                            return@withContext YouTubeLookupResult.Failure(
+                                message = "Received malformed metadata from YouTube oEmbed.",
+                                errorKind = YouTubeErrorKind.SERVER_OR_PARSE_ERROR
+                            )
+                        }
+                    }
                 }
-                val body = response.body?.string().orEmpty()
-                if (body.isBlank()) {
-                    return@withContext YouTubeLookupResult.Failure("Received empty metadata response.")
-                }
-                JSONObject(body)
             }
+        } catch (e: IOException) {
+            return@withContext YouTubeLookupResult.Failure(
+                message = "Network error while contacting YouTube oEmbed: ${e.message ?: "connection failed"}.",
+                errorKind = YouTubeErrorKind.NETWORK_ERROR
+            )
         } catch (e: Exception) {
             return@withContext YouTubeLookupResult.Failure(
-                message = "Unable to reach YouTube metadata service: ${e.message ?: "network unavailable"}",
-                isNetworkError = true
+                message = "Unexpected error during metadata lookup: ${e.message ?: "unknown error"}.",
+                errorKind = YouTubeErrorKind.SERVER_OR_PARSE_ERROR
             )
         }
 
@@ -104,17 +145,14 @@ class YouTubeMetadataClient @Inject constructor(
             null
         }
 
-        val eligibilityExplanation = buildString {
-            append("Metadata verified via official YouTube oEmbed")
-            if (durationMs == null) {
-                append(" (duration requires an optional user-supplied YouTube Data API v3 key in Settings)")
-            }
-            append(". A YouTube URL does not provide direct downloadable MP4 access. ")
-            append("Import your own local video file or attach an authorized media source to analyze and export clips.")
-        }
+        val eligibilityExplanation =
+            "Video information loaded — media file required. " +
+                "oEmbed provides title, thumbnail, and creator metadata only (no direct MP4 stream). " +
+                "Import your corresponding local or authorized video file to link media and start clipping."
 
         YouTubeLookupResult.Success(
             videoId = valid.videoId,
+            originalUrl = valid.originalUrl,
             canonicalUrl = valid.canonicalUrl,
             metadata = VideoMetadata(
                 title = title,

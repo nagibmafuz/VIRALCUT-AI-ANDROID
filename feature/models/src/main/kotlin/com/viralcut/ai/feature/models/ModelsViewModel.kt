@@ -3,10 +3,17 @@ package com.viralcut.ai.feature.models
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.viralcut.ai.core.common.model.StorageStatus
+import com.viralcut.ai.core.modelmanager.ActiveDownloadMetrics
+import com.viralcut.ai.core.modelmanager.CompatibilityStatus
 import com.viralcut.ai.core.modelmanager.DeviceMemoryInfo
 import com.viralcut.ai.core.modelmanager.ManagedAiModel
-import com.viralcut.ai.core.modelmanager.ModelCatalogRepository
-import com.viralcut.ai.core.storage.StorageManager
+import com.viralcut.ai.core.modelmanager.ModelCompatibilityChecker
+import com.viralcut.ai.core.modelmanager.ModelCompatibilityResult
+import com.viralcut.ai.core.modelmanager.ModelDownloadManager
+import com.viralcut.ai.core.modelmanager.ModelRepository
+import com.viralcut.ai.core.modelmanager.ModelRuntimeRegistry
+import com.viralcut.ai.core.modelmanager.ModelStorageCheck
+import com.viralcut.ai.core.modelmanager.ModelStorageManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -16,62 +23,125 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+data class ModelCardUiItem(
+    val model: ManagedAiModel,
+    val compatibility: ModelCompatibilityResult,
+    val storageCheck: ModelStorageCheck,
+    val liveMetrics: ActiveDownloadMetrics?
+)
+
 data class ModelsUiState(
-    val models: List<ManagedAiModel> = emptyList(),
+    val items: List<ModelCardUiItem> = emptyList(),
     val memoryInfo: DeviceMemoryInfo? = null,
     val storageStatus: StorageStatus? = null,
-    val storageWarningMessage: String? = null
+    val runtimeNotice: String? = null
 )
 
 @HiltViewModel
 class ModelsViewModel @Inject constructor(
-    private val modelCatalogRepository: ModelCatalogRepository,
-    private val storageManager: StorageManager
+    private val modelRepository: ModelRepository,
+    private val modelDownloadManager: ModelDownloadManager,
+    private val compatibilityChecker: ModelCompatibilityChecker,
+    private val modelStorageManager: ModelStorageManager,
+    private val runtimeRegistry: ModelRuntimeRegistry
 ) : ViewModel() {
 
     private val memoryState = MutableStateFlow<DeviceMemoryInfo?>(null)
     private val storageState = MutableStateFlow<StorageStatus?>(null)
-    private val warningState = MutableStateFlow<String?>(null)
+    private val noticeState = MutableStateFlow<String?>(null)
 
     init {
         viewModelScope.launch {
-            modelCatalogRepository.ensureCatalogSeeded()
+            modelRepository.ensureCatalogSeeded()
             refreshDiagnostics()
         }
     }
 
     fun refreshDiagnostics() {
         viewModelScope.launch {
-            memoryState.value = modelCatalogRepository.getDeviceMemoryInfo()
-            storageState.value = storageManager.getStorageStatus()
+            memoryState.value = modelRepository.getDeviceMemoryInfo()
+            storageState.value = modelStorageManager.getStorageStatus()
         }
     }
 
-    fun checkCompatibilityForModel(model: ManagedAiModel) {
+    fun startOrResumeDownload(model: ManagedAiModel) {
+        noticeState.value = null
+        modelDownloadManager.startOrResumeDownload(model)
+    }
+
+    fun pauseDownload(modelId: String) {
+        modelDownloadManager.pauseDownload(modelId)
+    }
+
+    fun cancelDownload(modelId: String) {
+        modelDownloadManager.cancelDownload(modelId)
+    }
+
+    fun deleteModel(model: ManagedAiModel) {
         viewModelScope.launch {
-            val hasSpace = modelCatalogRepository.hasEnoughStorageForModel(model.downloadSizeBytes)
-            val mem = memoryState.value
-            val totalRamMb = (mem?.totalRamBytes ?: 0L) / (1024L * 1024L)
-            warningState.value = when {
-                !hasSpace -> "Insufficient free storage for ${model.name}. Clear cache or free space before Phase 3 download."
-                totalRamMb in 1 until model.requiredRamMb.toLong() ->
-                    "${model.name} estimates ${model.requiredRamMb} MB RAM, which may exceed device capacity ($totalRamMb MB total)."
-                else -> "${model.name} fits device RAM & free storage. Direct binary download & runtime loading arrive in Phase 3."
+            modelDownloadManager.deleteInstalledModel(model)
+            refreshDiagnostics()
+            noticeState.value = "Deleted '${model.name}' from device storage."
+        }
+    }
+
+    fun testRuntimeAdapter(model: ManagedAiModel) {
+        val path = model.localFilePath ?: return
+        viewModelScope.launch {
+            val runtime = runtimeRegistry.runtimeFor(model.category)
+            if (runtime == null) {
+                noticeState.value = "No runtime adapter registered for ${model.category.displayName}."
+                return@launch
             }
+            val result = runtime.loadModel(path)
+            noticeState.value = result.fold(
+                onSuccess = { "${runtime.familyId} loaded '${model.name}'." },
+                onFailure = { it.message ?: "Runtime not yet integrated." }
+            )
         }
     }
 
     val uiState: StateFlow<ModelsUiState> = combine(
-        modelCatalogRepository.observeModels(),
+        modelRepository.observeModels(),
+        modelDownloadManager.liveMetrics,
         memoryState,
         storageState,
-        warningState
-    ) { models, mem, storage, warning ->
+        noticeState
+    ) { models, metricsMap, mem, storage, notice ->
+        val safeMem = mem ?: DeviceMemoryInfo(0L, 0L)
+        val availBytes = storage?.availableBytes ?: 0L
+
+        val cardItems = models.map { model ->
+            val remaining = (model.downloadSizeBytes - model.downloadedBytes).coerceAtLeast(0L)
+            val required = remaining + ModelStorageManager.DEFAULT_SAFETY_MARGIN_BYTES
+            val storageCheck = ModelStorageCheck(
+                availableBytes = availBytes,
+                requiredBytes = required,
+                downloadSizeBytes = model.downloadSizeBytes,
+                safetyMarginBytes = ModelStorageManager.DEFAULT_SAFETY_MARGIN_BYTES,
+                hasEnoughSpace = availBytes >= required
+            )
+            val compat = if (mem != null && storage != null) {
+                compatibilityChecker.evaluate(model, safeMem, storageCheck)
+            } else {
+                ModelCompatibilityResult(
+                    status = CompatibilityStatus.COMPATIBLE_WITH_WARNING,
+                    reasons = listOf("Checking device RAM and storage...")
+                )
+            }
+            ModelCardUiItem(
+                model = model,
+                compatibility = compat,
+                storageCheck = storageCheck,
+                liveMetrics = metricsMap[model.id]
+            )
+        }
+
         ModelsUiState(
-            models = models,
+            items = cardItems,
             memoryInfo = mem,
             storageStatus = storage,
-            storageWarningMessage = warning
+            runtimeNotice = notice
         )
     }.stateIn(
         scope = viewModelScope,

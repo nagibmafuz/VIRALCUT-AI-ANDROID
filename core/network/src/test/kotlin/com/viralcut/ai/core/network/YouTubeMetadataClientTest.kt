@@ -56,14 +56,54 @@ class YouTubeMetadataClientTest {
         )
 
         val result = client.fetchMetadata(
-            rawUrl = "https://youtu.be/dQw4w9WgXcQ",
+            rawUrl = "https://youtu.be/dQw4w9WgXcQ?si=share",
             oEmbedBaseUrl = server.url("/oembed").toString()
         )
         assertTrue(result is YouTubeLookupResult.Success)
         val success = result as YouTubeLookupResult.Success
         assertEquals("Sample Creator Video", success.metadata.title)
         assertEquals("CreatorChannel", success.metadata.authorName)
+        assertEquals("https://youtu.be/dQw4w9WgXcQ?si=share", success.originalUrl)
         assertEquals(ProcessingEligibility.METADATA_ONLY_NO_DIRECT_MEDIA, success.metadata.eligibility)
+    }
+
+    @Test
+    fun `fetchMetadata classifies private or unavailable videos on 401 403 404`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(403))
+
+        val result = client.fetchMetadata(
+            rawUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            oEmbedBaseUrl = server.url("/oembed").toString()
+        )
+        assertTrue(result is YouTubeLookupResult.Failure)
+        val failure = result as YouTubeLookupResult.Failure
+        assertEquals(YouTubeErrorKind.UNAVAILABLE_OR_PRIVATE, failure.errorKind)
+        assertEquals(403, failure.httpCode)
+    }
+
+    @Test
+    fun `fetchMetadata classifies network failure when server unreachable`() = runTest {
+        val closedUrl = server.url("/oembed").toString()
+        server.shutdown()
+
+        val result = client.fetchMetadata(
+            rawUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            oEmbedBaseUrl = closedUrl
+        )
+        assertTrue(result is YouTubeLookupResult.Failure)
+        val failure = result as YouTubeLookupResult.Failure
+        assertEquals(YouTubeErrorKind.NETWORK_ERROR, failure.errorKind)
+        assertTrue(failure.isNetworkError)
+    }
+
+    @Test
+    fun `fetchMetadata rejects invalid url before network call`() = runTest {
+        val result = client.fetchMetadata(
+            rawUrl = "https://example.com/video.mp4",
+            oEmbedBaseUrl = server.url("/oembed").toString()
+        )
+        assertTrue(result is YouTubeLookupResult.Failure)
+        assertEquals(YouTubeErrorKind.INVALID_URL, (result as YouTubeLookupResult.Failure).errorKind)
     }
 
     @Test

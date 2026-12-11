@@ -17,8 +17,11 @@ import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoSet
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -196,11 +199,77 @@ class LocalVideoSourceProvider @Inject constructor(
 }
 
 @Singleton
+class AuthorizedRemoteMediaSourceProvider @Inject constructor(
+    private val okHttpClient: OkHttpClient,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
+) : MediaSourceProvider {
+
+    override fun supports(request: MediaSourceRequest): Boolean =
+        request is MediaSourceRequest.AuthorizedRemoteMedia
+
+    override suspend fun inspect(request: MediaSourceRequest): Result<VideoMetadata> =
+        withContext(ioDispatcher) {
+            val remote = request as? MediaSourceRequest.AuthorizedRemoteMedia
+                ?: return@withContext Result.failure(IllegalArgumentException("Unsupported request"))
+
+            val req = runCatching { Request.Builder().url(remote.url).head().build() }
+                .getOrElse {
+                    return@withContext Result.failure(IllegalArgumentException("Invalid remote URL"))
+                }
+
+            try {
+                okHttpClient.newCall(req).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        return@withContext Result.failure(
+                            IllegalStateException("Authorized source returned HTTP ${response.code}")
+                        )
+                    }
+                    val contentType = response.header("Content-Type").orEmpty().lowercase()
+                    if (!contentType.startsWith("video/")) {
+                        return@withContext Result.failure(
+                            IllegalStateException(
+                                "URL does not serve a direct video stream (Content-Type: ${contentType.ifBlank { "unknown" }})."
+                            )
+                        )
+                    }
+                    val contentLength = response.header("Content-Length")?.toLongOrNull()
+                    Result.success(
+                        VideoMetadata(
+                            title = remote.title?.takeIf { it.isNotBlank() } ?: "Authorized Remote Video",
+                            sourceUri = remote.url,
+                            sourceType = MediaSourceType.AUTHORIZED_URL,
+                            durationMs = null,
+                            width = null,
+                            height = null,
+                            frameRate = null,
+                            fileSizeBytes = contentLength,
+                            mimeType = contentType,
+                            thumbnailUri = null,
+                            eligibility = ProcessingEligibility.ELIGIBLE,
+                            eligibilityReason = "Authorized direct video source verified ($contentType)."
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                Result.failure(
+                    IllegalStateException("Could not verify authorized media URL: ${e.message}", e)
+                )
+            }
+        }
+}
+
+@Singleton
 class MediaSourceResolver @Inject constructor(
-    private val localVideoSourceProvider: LocalVideoSourceProvider
+    private val providers: Set<@JvmSuppressWildcards MediaSourceProvider>
 ) {
+    suspend fun inspect(request: MediaSourceRequest): Result<VideoMetadata> {
+        val provider = providers.firstOrNull { it.supports(request) }
+            ?: return Result.failure(IllegalStateException("No MediaSourceProvider registered for $request"))
+        return provider.inspect(request)
+    }
+
     suspend fun inspectLocalUri(uriString: String): Result<VideoMetadata> {
-        return localVideoSourceProvider.inspect(MediaSourceRequest.LocalUserMedia(uriString))
+        return inspect(MediaSourceRequest.LocalUserMedia(uriString))
     }
 }
 
@@ -208,7 +277,14 @@ class MediaSourceResolver @Inject constructor(
 @InstallIn(SingletonComponent::class)
 abstract class MediaModule {
     @Binds
+    @IntoSet
     abstract fun bindLocalMediaSourceProvider(
         impl: LocalVideoSourceProvider
+    ): MediaSourceProvider
+
+    @Binds
+    @IntoSet
+    abstract fun bindAuthorizedRemoteMediaSourceProvider(
+        impl: AuthorizedRemoteMediaSourceProvider
     ): MediaSourceProvider
 }

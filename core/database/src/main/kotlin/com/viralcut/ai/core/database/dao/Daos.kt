@@ -79,8 +79,26 @@ interface AiModelDao {
     @Query("SELECT * FROM ai_models ORDER BY category ASC, name ASC")
     fun observeAllModels(): Flow<List<AiModelEntity>>
 
+    @Query("SELECT * FROM ai_models WHERE id = :id")
+    suspend fun getModelById(id: String): AiModelEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertModels(models: List<AiModelEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertModel(model: AiModelEntity)
+
+    @Query(
+        "UPDATE ai_models SET status = :status, progressPercent = :progressPercent, " +
+            "downloadedBytes = :downloadedBytes, errorMessage = :errorMessage WHERE id = :id"
+    )
+    suspend fun updateDownloadState(
+        id: String,
+        status: String,
+        progressPercent: Int,
+        downloadedBytes: Long,
+        errorMessage: String?
+    )
 
     @Query("SELECT COUNT(*) FROM ai_models")
     suspend fun countModels(): Int

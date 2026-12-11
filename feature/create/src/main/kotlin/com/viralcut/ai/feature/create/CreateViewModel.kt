@@ -4,10 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.viralcut.ai.core.common.model.ProcessingEligibility
 import com.viralcut.ai.core.common.model.VideoMetadata
+import com.viralcut.ai.core.common.model.VideoProject
 import com.viralcut.ai.core.common.util.YouTubeUrlValidator
 import com.viralcut.ai.core.common.util.YouTubeValidationResult
 import com.viralcut.ai.core.database.repository.ProjectRepository
 import com.viralcut.ai.core.media.MediaSourceResolver
+import com.viralcut.ai.core.network.YouTubeErrorKind
 import com.viralcut.ai.core.network.YouTubeLookupResult
 import com.viralcut.ai.core.network.YouTubeMetadataClient
 import com.viralcut.ai.core.storage.UserPreferencesRepository
@@ -29,6 +31,8 @@ data class CreateUiState(
     val isFetchingYouTube: Boolean = false,
     val youtubeLookupResult: YouTubeLookupResult.Success? = null,
     val youtubeError: String? = null,
+    val youtubeErrorKind: YouTubeErrorKind? = null,
+    val persistedYouTubeProject: VideoProject? = null,
     val isSavingProject: Boolean = false,
     val statusBanner: String? = null
 )
@@ -51,7 +55,10 @@ class CreateViewModel @Inject constructor(
                 youtubeInput = input,
                 youtubeValidation = validation,
                 youtubeError = null,
-                youtubeLookupResult = null
+                youtubeErrorKind = null,
+                youtubeLookupResult = null,
+                persistedYouTubeProject = null,
+                statusBanner = null
             )
         }
     }
@@ -63,7 +70,10 @@ class CreateViewModel @Inject constructor(
             _uiState.update {
                 it.copy(
                     youtubeValidation = validation,
-                    youtubeError = validation.reason
+                    youtubeError = validation.reason,
+                    youtubeErrorKind = YouTubeErrorKind.INVALID_URL,
+                    youtubeLookupResult = null,
+                    persistedYouTubeProject = null
                 )
             }
             return
@@ -75,17 +85,36 @@ class CreateViewModel @Inject constructor(
                     youtubeValidation = validation,
                     isFetchingYouTube = true,
                     youtubeError = null,
-                    youtubeLookupResult = null
+                    youtubeErrorKind = null,
+                    youtubeLookupResult = null,
+                    statusBanner = null
                 )
             }
             val apiKey = preferencesRepository.getYouTubeDataApiKey()
             when (val result = youTubeMetadataClient.fetchMetadata(raw, optionalApiKey = apiKey)) {
                 is YouTubeLookupResult.Success -> {
+                    val prefs = preferencesRepository.preferences.first()
+                    val existingProject = _uiState.value.persistedYouTubeProject
+                    val persisted = if (existingProject != null &&
+                        existingProject.youtubeVideoId == result.videoId
+                    ) {
+                        existingProject
+                    } else {
+                        projectRepository.createProjectFromMetadata(
+                            metadata = result.metadata,
+                            youtubeUrl = result.originalUrl,
+                            youtubeVideoId = result.videoId,
+                            defaultCaptionLanguage = prefs.defaultCaptionLanguage
+                        )
+                    }
                     _uiState.update {
                         it.copy(
                             isFetchingYouTube = false,
                             youtubeLookupResult = result,
-                            youtubeError = null
+                            youtubeError = null,
+                            youtubeErrorKind = null,
+                            persistedYouTubeProject = persisted,
+                            statusBanner = "Project saved in My Projects. Import an authorized video file to enable clipping."
                         )
                     }
                 }
@@ -93,11 +122,23 @@ class CreateViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(
                             isFetchingYouTube = false,
-                            youtubeError = result.message
+                            youtubeError = result.message,
+                            youtubeErrorKind = result.errorKind
                         )
                     }
                 }
             }
+        }
+    }
+
+    fun clearLocalSelection() {
+        _uiState.update {
+            it.copy(
+                isInspectingLocal = false,
+                localMetadata = null,
+                localError = null,
+                statusBanner = null
+            )
         }
     }
 
@@ -150,55 +191,52 @@ class CreateViewModel @Inject constructor(
         }
     }
 
-    fun saveYouTubeMetadataProject(onProjectSaved: (String) -> Unit) {
-        val lookup = _uiState.value.youtubeLookupResult ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSavingProject = true) }
-            val prefs = preferencesRepository.preferences.first()
-            val project = projectRepository.createProjectFromMetadata(
-                metadata = lookup.metadata,
-                youtubeUrl = lookup.canonicalUrl,
-                youtubeVideoId = lookup.videoId,
-                defaultCaptionLanguage = prefs.defaultCaptionLanguage
-            )
-            _uiState.update {
-                it.copy(
-                    isSavingProject = false,
-                    statusBanner = "Project metadata saved to My Projects."
-                )
-            }
-            onProjectSaved(project.id)
-        }
-    }
-
-    fun attachLocalVideoToYouTubeProject(uriString: String, onProjectReady: (String) -> Unit) {
+    fun attachLocalVideoToYouTubeProject(uriString: String) {
+        val existingProject = _uiState.value.persistedYouTubeProject
         val lookup = _uiState.value.youtubeLookupResult
         viewModelScope.launch {
-            _uiState.update { it.copy(isInspectingLocal = true, localError = null) }
+            _uiState.update { it.copy(isInspectingLocal = true, youtubeError = null) }
             val inspected = mediaSourceResolver.inspectLocalUri(uriString)
             inspected.onSuccess { localMeta ->
                 val prefs = preferencesRepository.preferences.first()
-                val baseProject = if (lookup != null) {
-                    val created = projectRepository.createProjectFromMetadata(
-                        metadata = lookup.metadata,
-                        youtubeUrl = lookup.canonicalUrl,
-                        youtubeVideoId = lookup.videoId,
-                        defaultCaptionLanguage = prefs.defaultCaptionLanguage
-                    )
-                    projectRepository.attachLocalMediaToProject(created.id, localMeta) ?: created
-                } else {
-                    projectRepository.createProjectFromMetadata(
-                        metadata = localMeta,
-                        defaultCaptionLanguage = prefs.defaultCaptionLanguage
+                val updatedProject = when {
+                    existingProject != null -> {
+                        projectRepository.attachLocalMediaToProject(existingProject.id, localMeta)
+                            ?: existingProject
+                    }
+                    lookup != null -> {
+                        val created = projectRepository.createProjectFromMetadata(
+                            metadata = lookup.metadata,
+                            youtubeUrl = lookup.originalUrl,
+                            youtubeVideoId = lookup.videoId,
+                            defaultCaptionLanguage = prefs.defaultCaptionLanguage
+                        )
+                        projectRepository.attachLocalMediaToProject(created.id, localMeta) ?: created
+                    }
+                    else -> {
+                        projectRepository.createProjectFromMetadata(
+                            metadata = localMeta,
+                            defaultCaptionLanguage = prefs.defaultCaptionLanguage
+                        )
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        isInspectingLocal = false,
+                        persistedYouTubeProject = updatedProject,
+                        statusBanner = if (updatedProject.eligibility == ProcessingEligibility.ELIGIBLE) {
+                            "Authorized local video linked to '${updatedProject.name}'. Ready to continue."
+                        } else {
+                            updatedProject.eligibilityMessage
+                        }
                     )
                 }
-                _uiState.update { it.copy(isInspectingLocal = false) }
-                onProjectReady(baseProject.id)
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
                         isInspectingLocal = false,
-                        youtubeError = err.message ?: "Could not inspect local video file."
+                        youtubeError = err.message ?: "Could not inspect local video file.",
+                        youtubeErrorKind = YouTubeErrorKind.SERVER_OR_PARSE_ERROR
                     )
                 }
             }

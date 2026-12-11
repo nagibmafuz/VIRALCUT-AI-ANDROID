@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.viralcut.ai.core.database.dao.AiModelDao
 import com.viralcut.ai.core.database.dao.ClipCandidateDao
 import com.viralcut.ai.core.database.dao.ExportHistoryDao
@@ -29,7 +31,7 @@ import javax.inject.Singleton
         ProcessingJobEntity::class,
         AiModelEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class ViralCutDatabase : RoomDatabase() {
@@ -44,6 +46,15 @@ abstract class ViralCutDatabase : RoomDatabase() {
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
 
+    private val MIGRATION_1_2 = object : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE ai_models ADD COLUMN downloadUrl TEXT")
+            db.execSQL("ALTER TABLE ai_models ADD COLUMN modelFormat TEXT NOT NULL DEFAULT 'GGML'")
+            db.execSQL("ALTER TABLE ai_models ADD COLUMN downloadedBytes INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE ai_models ADD COLUMN errorMessage TEXT")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): ViralCutDatabase =
@@ -51,7 +62,8 @@ object DatabaseModule {
             context,
             ViralCutDatabase::class.java,
             "viralcut_ai.db"
-        ).build()
+        ).addMigrations(MIGRATION_1_2)
+            .build()
 
     @Provides
     fun provideProjectDao(db: ViralCutDatabase): ProjectDao = db.projectDao()
