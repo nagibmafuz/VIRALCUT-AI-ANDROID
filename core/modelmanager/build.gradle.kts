@@ -30,7 +30,7 @@ android {
 
 dependencies {
     implementation(project(":core:common"))
-    implementation(project(":core:ai"))
+    api(project(":core:ai"))
     implementation(project(":core:database"))
     implementation(project(":core:storage"))
     implementation(project(":core:network"))
