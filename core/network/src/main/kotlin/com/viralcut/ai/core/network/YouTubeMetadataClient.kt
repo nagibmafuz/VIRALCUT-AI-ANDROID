@@ -12,13 +12,6 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -64,11 +57,22 @@ sealed class YouTubeLookupResult {
     }
 }
 
-private fun JsonObject.string(name: String): String? =
-    this[name]?.jsonPrimitive?.contentOrNull
+private fun extractJsonString(body: String, key: String): String? {
+    val regex = Regex("\"${Regex.escape(key)}\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+    return regex.find(body)?.groupValues?.get(1)?.let { value ->
+        value
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+            .replace("\\n", "\n")
+            .replace("\\r", "\r")
+            .replace("\\t", "\t")
+    }
+}
 
-private fun JsonObject.int(name: String): Int? =
-    this[name]?.jsonPrimitive?.intOrNull
+private fun extractJsonInt(body: String, key: String): Int? {
+    val regex = Regex("\"${Regex.escape(key)}\"\\s*:\\s*(-?\\d+)")
+    return regex.find(body)?.groupValues?.get(1)?.toIntOrNull()
+}
 
 @Singleton
 class YouTubeMetadataClient @Inject constructor(
@@ -99,7 +103,7 @@ class YouTubeMetadataClient @Inject constructor(
             .get()
             .build()
 
-        var oEmbedJson: JsonObject? = null
+        var oEmbedJsonBody: String? = null
         try {
             okHttpClient.newCall(request).execute().use { response ->
                 when {
@@ -125,9 +129,11 @@ class YouTubeMetadataClient @Inject constructor(
                                 errorKind = YouTubeErrorKind.SERVER_OR_PARSE_ERROR
                             )
                         }
-                        oEmbedJson = runCatching {
-                            Json.parseToJsonElement(body).jsonObject
-                        }.getOrElse {
+                        oEmbedJsonBody = if (body.trimStart().startsWith("{") &&
+                            body.trimEnd().endsWith("}")
+                        ) {
+                            body
+                        } else {
                             return@withContext YouTubeLookupResult.Failure(
                                 message = "Received malformed metadata from YouTube oEmbed.",
                                 errorKind = YouTubeErrorKind.SERVER_OR_PARSE_ERROR
@@ -148,14 +154,14 @@ class YouTubeMetadataClient @Inject constructor(
             )
         }
 
-        val json = oEmbedJson ?: return@withContext YouTubeLookupResult.Failure(
+        val jsonBody = oEmbedJsonBody ?: return@withContext YouTubeLookupResult.Failure(
             message = "Received malformed metadata from YouTube oEmbed.",
             errorKind = YouTubeErrorKind.SERVER_OR_PARSE_ERROR
         )
-        val title = json.string("title")?.ifBlank { null }
+        val title = extractJsonString(jsonBody, "title")?.ifBlank { null }
             ?: "YouTube Video (${valid.videoId})"
-        val author = json.string("author_name")
-        val thumbnailUrl = json.string("thumbnail_url")
+        val author = extractJsonString(jsonBody, "author_name")
+        val thumbnailUrl = extractJsonString(jsonBody, "thumbnail_url")
             ?: "https://i.ytimg.com/vi/${valid.videoId}/hqdefault.jpg"
 
         val durationMs = if (!optionalApiKey.isNullOrBlank()) {
@@ -178,8 +184,8 @@ class YouTubeMetadataClient @Inject constructor(
                 sourceUri = null,
                 sourceType = MediaSourceType.YOUTUBE_URL,
                 durationMs = durationMs,
-                width = json.int("width")?.takeIf { it > 0 },
-                height = json.int("height")?.takeIf { it > 0 },
+                width = extractJsonInt(jsonBody, "width")?.takeIf { it > 0 },
+                height = extractJsonInt(jsonBody, "height")?.takeIf { it > 0 },
                 frameRate = null,
                 fileSizeBytes = null,
                 mimeType = null,
@@ -202,13 +208,7 @@ class YouTubeMetadataClient @Inject constructor(
             okHttpClient.newCall(req).execute().use { response ->
                 if (!response.isSuccessful) return null
                 val body = response.body?.string() ?: return null
-                val json = Json.parseToJsonElement(body).jsonObject
-                val items = json["items"]?.jsonArray ?: return null
-                val firstItem = items.firstOrNull()?.jsonObject ?: return null
-                val isoDuration = firstItem["contentDetails"]
-                    ?.jsonObject
-                    ?.string("duration")
-                    ?: return null
+                val isoDuration = extractJsonString(body, "duration") ?: return null
                 parseIso8601DurationMs(isoDuration)
             }
         }.getOrNull()
