@@ -1,23 +1,12 @@
 package com.viralcut.ai.core.designsystem.component
 
-import android.content.Context
 import androidx.media3.common.PlaybackException
-import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
+import java.io.File
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
 class VideoPreviewDiagnosticsTest {
-
-    @get:Rule
-    val tempFolder = TemporaryFolder()
 
     @Test
     fun `validateUriFormat accepts content file https and rejects blank or unsupported schemes`() {
@@ -31,10 +20,13 @@ class VideoPreviewDiagnosticsTest {
 
     @Test
     fun `isSourceReachable detects missing vs existing local file`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val existing = tempFolder.newFile("sample.mp4")
-        assertTrue(VideoPreviewDiagnostics.isSourceReachable(context, existing.toURI().toString()))
-        assertFalse(VideoPreviewDiagnostics.isSourceReachable(context, "file:///nonexistent/missing_clip.mp4"))
+        val existing = File.createTempFile("sample", ".mp4")
+        try {
+            assertTrue(VideoPreviewDiagnostics.isSourceReachable(null, existing.toURI().toString()))
+            assertFalse(VideoPreviewDiagnostics.isSourceReachable(null, "file:///nonexistent/missing_clip.mp4"))
+        } finally {
+            existing.delete()
+        }
     }
 
     @Test

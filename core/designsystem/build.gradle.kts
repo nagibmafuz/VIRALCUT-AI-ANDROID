@@ -43,7 +43,4 @@ dependencies {
     implementation(libs.androidx.media3.common)
 
     testImplementation(libs.junit)
-    testImplementation(libs.androidx.test.core)
-    testImplementation(libs.robolectric)
-    testImplementation(libs.android.all)
 }

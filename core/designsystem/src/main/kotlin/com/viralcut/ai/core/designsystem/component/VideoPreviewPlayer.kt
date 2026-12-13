@@ -73,7 +73,7 @@ object VideoPreviewDiagnostics {
         if (uriString.isNullOrBlank()) {
             return VideoPreviewUriCheck.Invalid("No video source URI is attached.")
         }
-        val parsed = runCatching { Uri.parse(uriString.trim()) }.getOrNull()
+        val parsed = runCatching { java.net.URI(uriString.trim()) }.getOrNull()
             ?: return VideoPreviewUriCheck.Invalid("The video URI format is invalid.")
         val scheme = parsed.scheme?.lowercase()
         if (scheme !in ALLOWED_SCHEMES) {
@@ -87,12 +87,13 @@ object VideoPreviewDiagnostics {
         return VideoPreviewUriCheck.Valid(uriString.trim())
     }
 
-    fun isSourceReachable(context: Context, uriString: String): Boolean {
-        val parsed = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+    fun isSourceReachable(context: Context?, uriString: String): Boolean {
+        val parsed = runCatching { java.net.URI(uriString) }.getOrNull() ?: return false
         return when (parsed.scheme?.lowercase()) {
-            "file" -> parsed.path?.let { File(it).exists() } ?: false
+            "file" -> runCatching { File(parsed.path).exists() }.getOrDefault(false)
             "content" -> runCatching {
-                context.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { true } ?: false
+                val androidUri = Uri.parse(uriString)
+                context?.contentResolver?.openAssetFileDescriptor(androidUri, "r")?.use { true } ?: false
             }.getOrDefault(false)
             "http", "https" -> true
             else -> false

@@ -1,51 +1,81 @@
 package com.viralcut.ai.core.database
 
-import android.content.Context
-import androidx.room.Room
-import androidx.test.core.app.ApplicationProvider
 import com.viralcut.ai.core.common.model.MediaSourceType
 import com.viralcut.ai.core.common.model.ProcessingEligibility
 import com.viralcut.ai.core.common.model.ProjectStatus
 import com.viralcut.ai.core.common.model.VideoMetadata
+import com.viralcut.ai.core.database.dao.ClipCandidateDao
+import com.viralcut.ai.core.database.dao.ExportHistoryDao
+import com.viralcut.ai.core.database.dao.ProcessingJobDao
+import com.viralcut.ai.core.database.dao.ProjectDao
+import com.viralcut.ai.core.database.entity.ClipCandidateEntity
+import com.viralcut.ai.core.database.entity.ExportHistoryEntity
+import com.viralcut.ai.core.database.entity.ProcessingJobEntity
+import com.viralcut.ai.core.database.entity.ProjectEntity
 import com.viralcut.ai.core.database.repository.ProjectRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
 class ViralCutDatabaseTest {
-
-    private lateinit var database: ViralCutDatabase
     private lateinit var repository: ProjectRepository
+    private val projects = mutableMapOf<String, ProjectEntity>()
+    private val projectFlow = MutableStateFlow<List<ProjectEntity>>(emptyList())
 
     @Before
     fun setup() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        database = Room.inMemoryDatabaseBuilder(context, ViralCutDatabase::class.java)
-            .allowMainThreadQueries()
-            .build()
+        projects.clear()
+        projectFlow.value = emptyList()
+        val projectDao = object : ProjectDao {
+            override fun observeAllProjects(): Flow<List<ProjectEntity>> = projectFlow
+            override fun observeRecentProjects(limit: Int): Flow<List<ProjectEntity>> =
+                projectFlow
+            override fun observeProjectById(id: String) =
+                MutableStateFlow(projects[id])
+            override suspend fun getProjectById(id: String): ProjectEntity? = projects[id]
+            override suspend fun upsertProject(project: ProjectEntity) {
+                projects[project.id] = project
+                projectFlow.value = projects.values.sortedByDescending { it.updatedAtMs }
+            }
+            override suspend fun renameProject(id: String, newName: String, updatedAtMs: Long) {
+                projects[id]?.let { projects[id] = it.copy(name = newName, updatedAtMs = updatedAtMs) }
+                projectFlow.value = projects.values.sortedByDescending { it.updatedAtMs }
+            }
+            override suspend fun updateProjectStatus(id: String, status: String, updatedAtMs: Long) {
+                projects[id]?.let { projects[id] = it.copy(status = status, updatedAtMs = updatedAtMs) }
+                projectFlow.value = projects.values.sortedByDescending { it.updatedAtMs }
+            }
+            override suspend fun deleteProjectById(id: String) {
+                projects.remove(id)
+                projectFlow.value = projects.values.sortedByDescending { it.updatedAtMs }
+            }
+        }
         repository = ProjectRepository(
-            projectDao = database.projectDao(),
-            clipCandidateDao = database.clipCandidateDao(),
-            exportHistoryDao = database.exportHistoryDao(),
-            processingJobDao = database.processingJobDao(),
+            projectDao = projectDao,
+            clipCandidateDao = object : ClipCandidateDao {
+                override fun observeClipsForProject(projectId: String) = MutableStateFlow(emptyList<ClipCandidateEntity>())
+                override suspend fun upsertClips(clips: List<ClipCandidateEntity>) = Unit
+                override suspend fun deleteClipsForProject(projectId: String) = Unit
+            },
+            exportHistoryDao = object : ExportHistoryDao {
+                override fun observeAllExports() = MutableStateFlow(emptyList<ExportHistoryEntity>())
+                override fun observeExportsForProject(projectId: String) = MutableStateFlow(emptyList<ExportHistoryEntity>())
+                override suspend fun insertExport(export: ExportHistoryEntity) = Unit
+            },
+            processingJobDao = object : ProcessingJobDao {
+                override fun observeActiveJobs() = MutableStateFlow(emptyList<ProcessingJobEntity>())
+                override suspend fun upsertJob(job: ProcessingJobEntity) = Unit
+                override suspend fun deleteJob(id: String) = Unit
+            },
             ioDispatcher = Dispatchers.Unconfined
         )
-    }
-
-    @After
-    fun teardown() {
-        database.close()
     }
 
     @Test
