@@ -22,6 +22,7 @@ androidxTestExt = "1.2.1"
 androidxTestCore = "1.6.1"
 espresso = "3.6.1"
 robolectric = "4.14.1"
+androidAll = "14-robolectric-10818077"
 material = "1.12.0"
 
 [libraries]
@@ -84,6 +85,7 @@ androidx-test-core = { group = "androidx.test", name = "core", version.ref = "an
 androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestExt" }
 androidx-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espresso" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+android-all = { group = "org.robolectric", name = "android-all", version.ref = "androidAll" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
